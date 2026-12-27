@@ -1,6 +1,8 @@
 import csv
 from datetime import date
 
+import duckdb
+
 from clinical.normalize import adult_date
 from clinical.leakscan import LeakDetectedError, run_leak_gate
 from clinical.privacy import (
@@ -153,18 +155,30 @@ def test_planted_name_triggers_leak_gate_and_removes_output(tmp_path) -> None:
     out_dir.mkdir()
     output_file = out_dir / "report.txt"
     output_file.write_text("Ada", encoding="utf-8")
+    safe_path = out_dir / "safe.duckdb"
+    write_safe_database(privacy, safe_path)
     try:
-        privacy.connection.execute(
-            "UPDATE observations SET loinc = 'Ada'"
-        )
+        exported = duckdb.connect(str(safe_path))
         try:
-            run_leak_gate(clean, privacy, output_dir=out_dir)
+            exported.execute("UPDATE observations SET loinc = 'Ada'")
+        finally:
+            exported.close()
+        try:
+            run_leak_gate(
+                clean,
+                privacy,
+                output_dir=out_dir,
+                text_paths=[output_file],
+                database_paths=[safe_path],
+                output_paths=[output_file, safe_path],
+            )
             raise AssertionError("leak gate did not fail")
         except LeakDetectedError as error:
             message = str(error)
             assert "Ada" not in message
-            assert "observations.loinc" in message
+            assert "safe.duckdb:observations.loinc" in message
         assert not output_file.exists()
+        assert not safe_path.exists()
     finally:
         privacy.close()
         clean.close()

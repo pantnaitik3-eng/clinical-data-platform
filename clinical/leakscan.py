@@ -12,6 +12,7 @@ from clinical.privacy import PrivacyResult
 class LeakHit:
     table: str
     field: str
+    source: str | None = None
 
 
 def collect_raw_identifiers(clean: CleanData) -> set[str]:
@@ -46,23 +47,42 @@ def scan_safe_database(
     privacy: PrivacyResult,
     raw_identifiers: set[str],
 ) -> list[LeakHit]:
+    return _scan_database(privacy.connection, raw_identifiers)
+
+
+def scan_safe_database_file(
+    path: str | Path,
+    raw_identifiers: set[str],
+) -> list[LeakHit]:
+    connection = duckdb.connect(str(path), read_only=True)
+    try:
+        return _scan_database(connection, raw_identifiers, source=Path(path).name)
+    finally:
+        connection.close()
+
+
+def _scan_database(
+    connection: duckdb.DuckDBPyConnection,
+    raw_identifiers: set[str],
+    source: str | None = None,
+) -> list[LeakHit]:
     hits: list[LeakHit] = []
     if not raw_identifiers:
         return hits
     for table in ("patients", "conditions", "medications", "observations"):
-        cursor = privacy.connection.execute(
+        cursor = connection.execute(
             f'SELECT * FROM "{table}" LIMIT 0'
         )
         field_names = [item[0] for item in cursor.description]
         for field_name in field_names:
-            values = privacy.connection.execute(
+            values = connection.execute(
                 f'SELECT DISTINCT CAST("{field_name}" AS VARCHAR) '
                 f'FROM "{table}" '
                 f'WHERE "{field_name}" IS NOT NULL'
             ).fetchall()
             distinct_values = {str(row[0]) for row in values}
             if distinct_values & raw_identifiers:
-                hits.append(LeakHit(table=table, field=field_name))
+                hits.append(LeakHit(table=table, field=field_name, source=source))
     return hits
 
 
@@ -83,7 +103,17 @@ def scan_text_files(
     return hits
 
 
-def delete_pipeline_outputs(output_dir: str | Path) -> None:
+def delete_pipeline_outputs(
+    output_dir: str | Path,
+    output_paths: list[str | Path] | None = None,
+) -> None:
+    if output_paths is not None:
+        for output in output_paths:
+            path = Path(output)
+            if path.is_file():
+                path.unlink()
+        return
+
     directory = Path(output_dir)
     if not directory.exists():
         return
@@ -101,19 +131,26 @@ def run_leak_gate(
     privacy: PrivacyResult,
     output_dir: str | Path | None = None,
     text_paths: list[Path] | None = None,
+    database_paths: list[Path] | None = None,
+    output_paths: list[Path] | None = None,
 ) -> list[LeakHit]:
-    identifiers = collect_raw_identifiers(clean)
-    hits = scan_safe_database(privacy, identifiers)
-    file_hits = scan_text_files(text_paths or [], identifiers)
-    if hits or file_hits:
+    try:
+        identifiers = collect_raw_identifiers(clean)
+        hits = scan_safe_database(privacy, identifiers)
+        for path in database_paths or []:
+            hits.extend(scan_safe_database_file(path, identifiers))
+        file_hits = scan_text_files(text_paths or [], identifiers)
+        if hits or file_hits:
+            locations = [
+                f"{hit.source + ':' if hit.source else ''}{hit.table}.{hit.field}"
+                for hit in hits
+            ] + [
+                f"{path}:{field}"
+                for path, field in file_hits
+            ]
+            raise LeakDetectedError("Leak gate failed: " + ", ".join(locations))
+        return hits
+    except Exception:
         if output_dir is not None:
-            delete_pipeline_outputs(output_dir)
-        locations = [
-            f"{hit.table}.{hit.field}"
-            for hit in hits
-        ] + [
-            f"{path}:{field}"
-            for path, field in file_hits
-        ]
-        raise LeakDetectedError("Leak gate failed: " + ", ".join(locations))
-    return hits
+            delete_pipeline_outputs(output_dir, output_paths)
+        raise

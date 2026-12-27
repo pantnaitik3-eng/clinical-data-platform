@@ -5,7 +5,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from clinical.ingest import ingest_folder
+from clinical.ingest import IngestResult, ingest_folder
 from clinical.normalize import (
     adult_date,
     derive_generic_drug_name,
@@ -66,9 +66,14 @@ def _parsed_dates(series: pd.Series) -> pd.Series:
     return pd.to_datetime(text.where(valid), format="%Y-%m-%d", errors="coerce")
 
 
-def clean_folder(data_folder: str | Path, reference_date: date | None = None) -> CleanData:
+def clean_folder(
+    data_folder: str | Path,
+    reference_date: date | None = None,
+    ingested: IngestResult | None = None,
+) -> CleanData:
     folder = Path(data_folder)
-    ingested = ingest_folder(folder)
+    if ingested is None:
+        ingested = ingest_folder(folder)
     connection = ingested.connection
     today = reference_date or date.today()
     rejections = list(ingested.rejections)

@@ -1,6 +1,10 @@
 import csv
+import os
 import secrets
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -141,3 +145,33 @@ def test_pipeline_suppresses_count_when_complement_is_small(tmp_path) -> None:
             privacy.close()
     finally:
         clean.close()
+
+
+def test_run_cli_end_to_end(tmp_path) -> None:
+    make_pipeline_fixture(tmp_path)
+    project_root = Path(__file__).resolve().parents[1]
+    output_dir = tmp_path / "pipeline-output"
+    environment = os.environ.copy()
+    environment["PSEUDONYM_KEY"] = secrets.token_hex(32)
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(project_root / "run.py"),
+            "--data",
+            str(tmp_path),
+            "--out",
+            str(output_dir),
+        ],
+        cwd=project_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "Research answer: 14" in completed.stdout
+    assert (output_dir / "safe.duckdb").is_file()
+    assert (output_dir / "rejections.csv").is_file()
+    assert (output_dir / "rule_counts.csv").is_file()
