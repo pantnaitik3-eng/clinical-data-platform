@@ -6,6 +6,7 @@ from clinical.privacy import (
     load_or_create_key,
     pseudonymize,
     pseudonymize_clean_data,
+    shift_safe_database,
     write_safe_database,
 )
 from clinical.validate import clean_folder
@@ -98,3 +99,39 @@ def test_secret_key_created_once(tmp_path) -> None:
     key_two = load_or_create_key(tmp_path)
     assert key_one == key_two
     assert (tmp_path / ".secret_key").is_file()
+
+
+def test_shift_on_vs_no_shift_preserves_adult_threshold(tmp_path) -> None:
+    write_csv(tmp_path, "patients.csv", [[
+        "patient-a", "2000-01-01", "", "123", "D123", "P456",
+        "Ada", "Lovelace", "", "F", "1 Made Up Way",
+    ]])
+    write_csv(tmp_path, "conditions.csv", [["2020-01-01", "", "patient-a", "44054006", "Diabetes"]])
+    write_csv(tmp_path, "medications.csv", [["2020-01-02", "", "patient-a", "860975", "Metformin"]])
+    write_csv(tmp_path, "observations.csv", [["2020-01-03", "patient-a", "4548-4", "5.7", "%"]])
+
+    clean = clean_folder(tmp_path, reference_date=date(2026, 1, 1))
+    privacy = pseudonymize_clean_data(clean, b"k" * 32)
+    try:
+        unshifted_adult = privacy.connection.execute(
+            "SELECT adult_date FROM patients"
+        ).fetchone()[0]
+        shift_safe_database(privacy)
+        shifted_adult = privacy.connection.execute(
+            "SELECT adult_date FROM patients"
+        ).fetchone()[0]
+        assert unshifted_adult != shifted_adult
+
+        clean_no_shift = clean_folder(tmp_path, reference_date=date(2026, 1, 1))
+        privacy_no_shift = pseudonymize_clean_data(clean_no_shift, b"k" * 32)
+        try:
+            shift_safe_database(privacy_no_shift, no_shift=True)
+            assert privacy_no_shift.connection.execute(
+                "SELECT adult_date FROM patients"
+            ).fetchone()[0] == unshifted_adult
+        finally:
+            privacy_no_shift.close()
+            clean_no_shift.close()
+    finally:
+        privacy.close()
+        clean.close()

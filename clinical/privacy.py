@@ -3,6 +3,7 @@ import hmac
 import os
 import secrets
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
@@ -22,6 +23,7 @@ SAFE_TABLE_COLUMNS = {
 class PrivacyResult:
     connection: duckdb.DuckDBPyConnection
     key: bytes
+    raw_pid_by_token: dict[str, str]
 
     def close(self) -> None:
         self.connection.close()
@@ -199,7 +201,87 @@ def pseudonymize_clean_data(clean: CleanData, key: bytes) -> PrivacyResult:
          for pid, loinc, value, unit, date in observations],
     )
 
-    return PrivacyResult(connection=safe, key=key)
+    reverse_pid_map = {
+        pid_token: raw_pid
+        for raw_pid, pid_token in (
+            (raw_pid, pseudonymize("patient", raw_pid, key))
+            for raw_pid in pid_tokens
+        )
+    }
+    return PrivacyResult(
+        connection=safe,
+        key=key,
+        raw_pid_by_token=reverse_pid_map,
+    )
+
+
+def shift_offsets(result: PrivacyResult) -> dict[str, int]:
+    offsets: dict[str, int] = {}
+    for pid_token, raw_pid in result.raw_pid_by_token.items():
+        digest = hmac.new(
+            result.key,
+            f"shift{raw_pid}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        offsets[pid_token] = -(1 + int(digest, 16) % 365)
+    return offsets
+
+
+def shift_safe_database(result: PrivacyResult, no_shift: bool = False) -> None:
+    if no_shift:
+        return
+
+    offsets = shift_offsets(result)
+
+    patient_rows = result.connection.execute(
+        "SELECT pid, adult_date FROM patients"
+    ).fetchall()
+    shifted_patients = []
+    for pid, adult_date_text in patient_rows:
+        shifted_patients.append(
+            (
+                pid,
+                (
+                    (date.fromisoformat(adult_date_text) + timedelta(days=offsets[pid])).isoformat()
+                    if adult_date_text
+                    else ""
+                ),
+            )
+        )
+    result.connection.executemany(
+        "UPDATE patients SET adult_date = ? WHERE pid = ?",
+        [(adult_text, pid) for pid, adult_text in shifted_patients],
+    )
+
+    for table, date_column in (
+        ("conditions", "date"),
+        ("medications", "start_date"),
+        ("medications", "stop_date"),
+        ("observations", "date"),
+    ):
+        rows = result.connection.execute(
+            f'SELECT rowid, pid, "{date_column}" FROM "{table}"'
+        ).fetchall()
+        shifted_rows = []
+        for row_id, pid, date_text in rows:
+            if not date_text:
+                shifted_rows.append((row_id, ""))
+                continue
+            shifted_rows.append(
+                (
+                    row_id,
+                    (
+                        date.fromisoformat(date_text)
+                        + timedelta(days=offsets.get(pid, 0))
+                    ).isoformat(),
+                )
+            )
+        if shifted_rows:
+            result.connection.executemany(
+                f'UPDATE "{table}" SET "{date_column}" = ? '
+                f'WHERE rowid = ?',
+                [(date_text, row_id) for row_id, date_text in shifted_rows],
+            )
 
 
 def write_safe_database(result: PrivacyResult, output_path: str | Path) -> None:
