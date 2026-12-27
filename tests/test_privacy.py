@@ -1,0 +1,100 @@
+import csv
+from datetime import date
+
+from clinical.normalize import adult_date
+from clinical.privacy import (
+    load_or_create_key,
+    pseudonymize,
+    pseudonymize_clean_data,
+    write_safe_database,
+)
+from clinical.validate import clean_folder
+
+
+HEADERS = {
+    "patients.csv": ["Id", "BIRTHDATE", "DEATHDATE", "SSN", "DRIVERS", "PASSPORT", "FIRST", "LAST", "MAIDEN", "GENDER", "ADDRESS"],
+    "conditions.csv": ["START", "STOP", "PATIENT", "CODE", "DESCRIPTION"],
+    "medications.csv": ["START", "STOP", "PATIENT", "CODE", "DESCRIPTION"],
+    "observations.csv": ["DATE", "PATIENT", "CODE", "VALUE", "UNITS"],
+}
+
+
+def write_csv(folder, filename: str, rows: list[list[str]]) -> None:
+    with (folder / filename).open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(HEADERS[filename])
+        writer.writerows(rows)
+
+
+def test_hmac_token_is_stable_and_blank_stays_blank() -> None:
+    key = b"k" * 32
+    assert pseudonymize("name", "Ada", key) == pseudonymize("name", "Ada", key)
+    assert pseudonymize("name", "Ada", key) != pseudonymize("name", "Bob", key)
+    assert pseudonymize("name", "", key) == ""
+
+
+def test_safe_database_has_allowlist_and_no_raw_identifiers(tmp_path) -> None:
+    write_csv(tmp_path, "patients.csv", [[
+        "patient-a", "2000-01-01", "", "123-45-6789",
+        "D123", "P456", "Ada", "Lovelace", "", "F", "1 Made Up Way",
+    ]])
+    write_csv(tmp_path, "conditions.csv", [[
+        "2020-01-01", "", "patient-a", "44054006", "Diabetes",
+    ]])
+    write_csv(tmp_path, "medications.csv", [[
+        "2020-01-02", "", "patient-a", "860975", "Metformin",
+    ]])
+    write_csv(tmp_path, "observations.csv", [[
+        "2020-01-03", "patient-a", "4548-4", "5.7", "%",
+    ]])
+
+    clean = clean_folder(tmp_path, reference_date=date(2026, 1, 1))
+    key = b"k" * 32
+    privacy = pseudonymize_clean_data(clean, key)
+    try:
+        tables = privacy.connection.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema='main'"
+        ).fetchall()
+        assert {row[0] for row in tables} == {
+            "patients",
+            "conditions",
+            "medications",
+            "observations",
+        }
+        patient = privacy.connection.execute(
+            "SELECT * FROM patients"
+        ).fetchone()
+        assert patient is not None
+        assert patient[0] != "patient-a"
+        assert all(token != "123-45-6789" for token in patient[1:6])
+        assert "Ada" not in repr(privacy.connection.execute(
+            "SELECT * FROM patients"
+        ).fetchall())
+
+        safe_path = tmp_path / "safe.duckdb"
+        write_safe_database(privacy, safe_path)
+        disk = __import__("duckdb").connect(str(safe_path), read_only=True)
+        try:
+            disk_tables = disk.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema='main'"
+            ).fetchall()
+            assert {row[0] for row in disk_tables} == {
+                "patients",
+                "conditions",
+                "medications",
+                "observations",
+            }
+        finally:
+            disk.close()
+    finally:
+        privacy.close()
+        clean.close()
+
+
+def test_secret_key_created_once(tmp_path) -> None:
+    key_one = load_or_create_key(tmp_path)
+    key_two = load_or_create_key(tmp_path)
+    assert key_one == key_two
+    assert (tmp_path / ".secret_key").is_file()
