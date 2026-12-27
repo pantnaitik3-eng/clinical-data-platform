@@ -50,13 +50,19 @@ def scan_safe_database(
     if not raw_identifiers:
         return hits
     for table in ("patients", "conditions", "medications", "observations"):
-        frame = privacy.connection.execute(
-            f'SELECT * FROM "{table}"'
-        ).fetchdf()
-        for field_name in frame.columns:
-            text = frame[field_name].astype("string").fillna("")
-            if text.isin(raw_identifiers).any():
-                hits.append(LeakHit(table=table, field=str(field_name)))
+        cursor = privacy.connection.execute(
+            f'SELECT * FROM "{table}" LIMIT 0'
+        )
+        field_names = [item[0] for item in cursor.description]
+        for field_name in field_names:
+            values = privacy.connection.execute(
+                f'SELECT DISTINCT CAST("{field_name}" AS VARCHAR) '
+                f'FROM "{table}" '
+                f'WHERE "{field_name}" IS NOT NULL'
+            ).fetchall()
+            distinct_values = {str(row[0]) for row in values}
+            if distinct_values & raw_identifiers:
+                hits.append(LeakHit(table=table, field=field_name))
     return hits
 
 
