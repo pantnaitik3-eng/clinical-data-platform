@@ -1,7 +1,12 @@
 import csv
 from datetime import date
 
-from clinical.normalize import convert_hba1c, normalize_metformin_description, strict_date
+from clinical.normalize import (
+    convert_hba1c,
+    derive_generic_drug_name,
+    normalize_metformin_description,
+    strict_date,
+)
 from clinical.validate import clean_folder
 
 
@@ -53,6 +58,14 @@ def test_invalid_date_is_rejected_by_strict_parser() -> None:
 def test_combined_metformin_descriptions_count_as_metformin() -> None:
     assert normalize_metformin_description("Metformin and glipizide")[0] == "metformin"
     assert normalize_metformin_description("Metformin and glipizide")[1] is True
+
+
+def test_generic_drug_name_removes_dose_form_and_keeps_combination() -> None:
+    assert derive_generic_drug_name(
+        "24 HR Donepezil hydrochloride 10 MG / Memantine hydrochloride 28 MG "
+        "Extended Release Oral Capsule"
+    ) == "donepezil hydrochloride / memantine hydrochloride"
+    assert derive_generic_drug_name("24 HR Metformin hydrochloride 500 MG Extended Release Oral Tablet") == "metformin hydrochloride"
 
 
 def test_clean_folder_rejects_unknown_patient_and_duplicate_row(tmp_path) -> None:
