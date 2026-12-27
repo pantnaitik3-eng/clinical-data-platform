@@ -1,0 +1,7 @@
+data/
+out/
+*.csv
+*.duckdb
+.secret_key
+__pycache__/
+*.py[cod]
