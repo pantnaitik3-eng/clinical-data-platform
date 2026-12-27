@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+import pandas as pd
 
 from clinical.validate import CleanData
 from clinical.privacy import PrivacyResult
@@ -46,20 +47,16 @@ def scan_safe_database(
     raw_identifiers: set[str],
 ) -> list[LeakHit]:
     hits: list[LeakHit] = []
+    if not raw_identifiers:
+        return hits
     for table in ("patients", "conditions", "medications", "observations"):
-        cursor = privacy.connection.execute(
+        frame = privacy.connection.execute(
             f'SELECT * FROM "{table}"'
-        )
-        columns = [item[0] for item in cursor.description]
-        rows = cursor.fetchall()
-        for field_index, field_name in enumerate(columns):
-            for row in rows:
-                value = row[field_index]
-                if value is None:
-                    continue
-                text = str(value)
-                if any(identifier in text for identifier in raw_identifiers):
-                    hits.append(LeakHit(table=table, field=field_name))
+        ).fetchdf()
+        for field_name in frame.columns:
+            text = frame[field_name].astype("string").fillna("")
+            if text.isin(raw_identifiers).any():
+                hits.append(LeakHit(table=table, field=str(field_name)))
     return hits
 
 

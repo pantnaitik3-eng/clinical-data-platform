@@ -300,14 +300,16 @@ def write_safe_database(result: PrivacyResult, output_path: str | Path) -> None:
         }
         for table, schema in schemas.items():
             output.execute(f'CREATE TABLE "{table}" {schema}')
-            rows = result.connection.execute(
+            frame = result.connection.execute(
                 f'SELECT * FROM "{table}"'
-            ).fetchall()
-            placeholders = ", ".join("?" for _ in SAFE_TABLE_COLUMNS[table])
-            if rows:
-                output.executemany(
-                    f'INSERT INTO "{table}" VALUES ({placeholders})',
-                    rows,
-                )
+            ).fetchdf()
+            if frame.empty:
+                continue
+            frame_name = f"{table}_frame"
+            output.register(frame_name, frame)
+            output.execute(
+                f'INSERT INTO "{table}" SELECT * FROM "{frame_name}"'
+            )
+            output.unregister(frame_name)
     finally:
         output.close()
