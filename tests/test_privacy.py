@@ -2,6 +2,7 @@ import csv
 from datetime import date
 
 from clinical.normalize import adult_date
+from clinical.leakscan import LeakDetectedError, run_leak_gate
 from clinical.privacy import (
     load_or_create_key,
     pseudonymize,
@@ -132,6 +133,38 @@ def test_shift_on_vs_no_shift_preserves_adult_threshold(tmp_path) -> None:
         finally:
             privacy_no_shift.close()
             clean_no_shift.close()
+    finally:
+        privacy.close()
+        clean.close()
+
+
+def test_planted_name_triggers_leak_gate_and_removes_output(tmp_path) -> None:
+    write_csv(tmp_path, "patients.csv", [[
+        "patient-a", "2000-01-01", "", "123", "D123", "P456",
+        "Ada", "Lovelace", "", "F", "1 Made Up Way",
+    ]])
+    write_csv(tmp_path, "conditions.csv", [["2020-01-01", "", "patient-a", "44054006", "Diabetes"]])
+    write_csv(tmp_path, "medications.csv", [["2020-01-02", "", "patient-a", "860975", "Metformin"]])
+    write_csv(tmp_path, "observations.csv", [["2020-01-03", "patient-a", "4548-4", "5.7", "%"]])
+
+    clean = clean_folder(tmp_path, reference_date=date(2026, 1, 1))
+    privacy = pseudonymize_clean_data(clean, b"k" * 32)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    output_file = out_dir / "report.txt"
+    output_file.write_text("Ada", encoding="utf-8")
+    try:
+        privacy.connection.execute(
+            "UPDATE observations SET loinc = 'Ada'"
+        )
+        try:
+            run_leak_gate(clean, privacy, output_dir=out_dir)
+            raise AssertionError("leak gate did not fail")
+        except LeakDetectedError as error:
+            message = str(error)
+            assert "Ada" not in message
+            assert "observations.loinc" in message
+        assert not output_file.exists()
     finally:
         privacy.close()
         clean.close()
