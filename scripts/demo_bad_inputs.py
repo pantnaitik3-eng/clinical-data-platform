@@ -1,7 +1,13 @@
 import csv
+import secrets
 import tempfile
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from clinical.privacy import pseudonymize_clean_data
+from clinical.query import REFUSAL_MESSAGE, count
 from clinical.validate import clean_folder
 
 
@@ -66,6 +72,21 @@ def main() -> None:
             for filename, rules in sorted(clean.rules.items()):
                 for rule, affected in sorted(rules.removed.items()):
                     print(f"{filename}: {rule}={affected}")
+            privacy = pseudonymize_clean_data(clean, secrets.token_bytes(32))
+            try:
+                try:
+                    count(
+                        privacy.connection,
+                        lab="4548-4",
+                        op="gt",
+                        value="5.7",
+                    )
+                except ValueError as error:
+                    if str(error) != REFUSAL_MESSAGE:
+                        raise
+                    print(f"Synthetic query refused: {REFUSAL_MESSAGE}")
+            finally:
+                privacy.close()
         finally:
             clean.close()
 

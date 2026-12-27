@@ -175,3 +175,21 @@ def test_run_cli_end_to_end(tmp_path) -> None:
     assert (output_dir / "safe.duckdb").is_file()
     assert (output_dir / "rejections.csv").is_file()
     assert (output_dir / "rule_counts.csv").is_file()
+
+
+def test_bad_input_demo_runs_as_a_subprocess(tmp_path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    script = project_root / "scripts" / "demo_bad_inputs.py"
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "conditions.csv: missing_impossible_or_invalid_date=1" in completed.stdout
+    assert "medications.csv: blank_patient_code_or_start_date=1" in completed.stdout
+    assert "observations.csv: non_numeric_observation=1" in completed.stdout
+    assert "Synthetic query refused: The requested count cannot be provided." in completed.stdout

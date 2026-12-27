@@ -55,7 +55,7 @@ The made-up invalid-input examples can be demonstrated with:
 python -m scripts.demo_bad_inputs
 ```
 
-It reports only the affected rules and counts for an impossible date, a blank medication start date, and a nonnumeric observation.
+It reports only the affected rules and counts for an impossible date, a blank medication start date, and a nonnumeric observation. It also demonstrates the standard refusal for a synthetic query with fewer than 10 matches.
 
 ## Limits
 
