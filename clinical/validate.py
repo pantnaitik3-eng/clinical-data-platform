@@ -191,18 +191,51 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
 
     conditions["__pid"] = conditions["PATIENT"].astype("string").str.strip()
     conditions["__code"] = conditions["CODE"].astype("string").str.strip()
-    conditions["__start"] = _parsed_dates(conditions["START"])
-    conditions["__stop"] = _parsed_dates(conditions["STOP"]) if "STOP" in conditions else pd.NaT
+    conditions["__start_raw"] = conditions["START"].astype("string").fillna("").str.strip()
+    conditions["__stop_raw"] = (
+        conditions["STOP"].astype("string").fillna("").str.strip()
+        if "STOP" in conditions
+        else ""
+    )
+    conditions["__start"] = _parsed_dates(conditions["__start_raw"])
+    conditions["__stop"] = (
+        _parsed_dates(conditions["__stop_raw"])
+        if "STOP" in conditions
+        else pd.NaT
+    )
     remaining = pd.Series(True, index=conditions.index)
 
     blank_mask = (
-        conditions["__pid"].eq("") | conditions["__code"].eq("") | conditions["__start"].isna()
+        conditions["__pid"].eq("")
+        | conditions["__code"].eq("")
+        | conditions["__start_raw"].eq("")
     ) & remaining
     blank_count = int(blank_mask.sum())
     if blank_count:
         _count_removed(rules, "conditions.csv", "blank_patient_code_or_start_date", blank_count)
         _reject(rejections, "conditions.csv", "blank_patient_code_or_start_date")
     remaining &= ~blank_mask
+
+    invalid_date_mask = (
+        (
+            conditions["__start_raw"].ne("")
+            & conditions["__start"].isna()
+        )
+        | (
+            conditions["__stop_raw"].ne("")
+            & conditions["__stop"].isna()
+        )
+    ) & remaining
+    invalid_date_count = int(invalid_date_mask.sum())
+    if invalid_date_count:
+        _count_removed(
+            rules,
+            "conditions.csv",
+            "missing_impossible_or_invalid_date",
+            invalid_date_count,
+        )
+        _reject(rejections, "conditions.csv", "missing_impossible_or_invalid_date")
+    remaining &= ~invalid_date_mask
 
     unknown_mask = ~conditions["__pid"].isin(valid_patients) & remaining
     unknown_count = int(unknown_mask.sum())
@@ -267,7 +300,14 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
     )
     connection.unregister("condition_frame")
 
-    removed_condition_count = condition_duplicate_count + blank_count + unknown_count + before_birth_count + future_count
+    removed_condition_count = (
+        condition_duplicate_count
+        + blank_count
+        + invalid_date_count
+        + unknown_count
+        + before_birth_count
+        + future_count
+    )
     kept["conditions.csv"] = kept_condition_count
     removed["conditions.csv"] = removed_condition_count
 
@@ -287,18 +327,51 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
     medications["__pid"] = medications["PATIENT"].astype("string").str.strip()
     medications["__code"] = medications["CODE"].astype("string").str.strip()
     medications["__description"] = medications["DESCRIPTION"].astype("string").str.strip()
-    medications["__start"] = _parsed_dates(medications["START"])
-    medications["__stop"] = _parsed_dates(medications["STOP"]) if "STOP" in medications else pd.NaT
+    medications["__start_raw"] = medications["START"].astype("string").fillna("").str.strip()
+    medications["__stop_raw"] = (
+        medications["STOP"].astype("string").fillna("").str.strip()
+        if "STOP" in medications
+        else ""
+    )
+    medications["__start"] = _parsed_dates(medications["__start_raw"])
+    medications["__stop"] = (
+        _parsed_dates(medications["__stop_raw"])
+        if "STOP" in medications
+        else pd.NaT
+    )
     remaining = pd.Series(True, index=medications.index)
 
     blank_mask = (
-        medications["__pid"].eq("") | medications["__code"].eq("") | medications["__start"].isna()
+        medications["__pid"].eq("")
+        | medications["__code"].eq("")
+        | medications["__start_raw"].eq("")
     ) & remaining
     blank_count = int(blank_mask.sum())
     if blank_count:
         _count_removed(rules, "medications.csv", "blank_patient_code_or_start_date", blank_count)
         _reject(rejections, "medications.csv", "blank_patient_code_or_start_date")
     remaining &= ~blank_mask
+
+    invalid_date_mask = (
+        (
+            medications["__start_raw"].ne("")
+            & medications["__start"].isna()
+        )
+        | (
+            medications["__stop_raw"].ne("")
+            & medications["__stop"].isna()
+        )
+    ) & remaining
+    invalid_date_count = int(invalid_date_mask.sum())
+    if invalid_date_count:
+        _count_removed(
+            rules,
+            "medications.csv",
+            "missing_impossible_or_invalid_date",
+            invalid_date_count,
+        )
+        _reject(rejections, "medications.csv", "missing_impossible_or_invalid_date")
+    remaining &= ~invalid_date_mask
 
     unknown_mask = ~medications["__pid"].isin(valid_patients) & remaining
     unknown_count = int(unknown_mask.sum())
@@ -379,6 +452,7 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
     removed_medication_count = (
         medication_duplicate_count
         + blank_count
+        + invalid_date_count
         + unknown_count
         + before_birth_count
         + future_count
@@ -407,20 +481,33 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
         if "UNITS" in observations
         else ""
     )
-    observations["__date"] = _parsed_dates(observations["DATE"])
+    observations["__date_raw"] = observations["DATE"].astype("string").fillna("").str.strip()
+    observations["__date"] = _parsed_dates(observations["__date_raw"])
     remaining = pd.Series(True, index=observations.index)
 
     blank_mask = (
         observations["__pid"].eq("")
         | observations["__code"].eq("")
         | observations["__value"].eq("")
-        | observations["__date"].isna()
+        | observations["__date_raw"].eq("")
     ) & remaining
     blank_count = int(blank_mask.sum())
     if blank_count:
         _count_removed(rules, "observations.csv", "blank_patient_code_start_date_or_lab_value", blank_count)
         _reject(rejections, "observations.csv", "blank_patient_code_start_date_or_lab_value")
     remaining &= ~blank_mask
+
+    invalid_date_mask = observations["__date_raw"].ne("") & observations["__date"].isna() & remaining
+    invalid_date_count = int(invalid_date_mask.sum())
+    if invalid_date_count:
+        _count_removed(
+            rules,
+            "observations.csv",
+            "missing_impossible_or_invalid_date",
+            invalid_date_count,
+        )
+        _reject(rejections, "observations.csv", "missing_impossible_or_invalid_date")
+    remaining &= ~invalid_date_mask
 
     unknown_mask = ~observations["__pid"].isin(valid_patients) & remaining
     unknown_count = int(unknown_mask.sum())
@@ -574,6 +661,7 @@ def clean_folder(data_folder: str | Path, reference_date: date | None = None) ->
     removed_observation_count = (
         observation_duplicate_count
         + blank_count
+        + invalid_date_count
         + unknown_count
         + before_birth_count
         + future_count

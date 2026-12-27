@@ -74,6 +74,7 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     condition_valid &= pd.Series(
         [
             start is not None
+            and pid in patient_info
             and start >= patient_info[pid]["birth"]
             and start <= today
             for pid, start in zip(condition_pid, conditions["_start"])
@@ -109,6 +110,7 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     medication_valid &= pd.Series(
         [
             start is not None
+            and pid in patient_info
             and start >= patient_info[pid]["birth"]
             and start <= today
             for pid, start in zip(medication_pid, medications["_start"])
@@ -148,11 +150,11 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     converted.loc[percent] = hba1c.loc[percent, "numeric"]
     converted.loc[mmol] = hba1c.loc[mmol, "numeric"] * 0.09148 + 2.152
     hba1c["converted"] = converted
-    hba1c["birth"] = hba1c["PATIENT"].map(
-        {pid: info["birth"] for pid, info in patient_info.items()}
+    birth_text = hba1c["PATIENT"].map(
+        {pid: info["birth"].isoformat() for pid, info in patient_info.items()}
     )
-    hba1c["death"] = hba1c["PATIENT"].map(
-        {pid: info["death"] for pid, info in patient_info.items()}
+    observed_text = hba1c["_date"].map(
+        lambda value: value.isoformat() if value is not None and not pd.isna(value) else ""
     )
     hba1c = hba1c[
         hba1c["converted"].notna()
@@ -162,7 +164,9 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
         & hba1c["converted"].gt(5.7)
         & hba1c["_date"].notna()
         & hba1c["_date"].le(today)
-        & hba1c["_date"].ge(hba1c["birth"])
+        & observed_text.ne("")
+        & birth_text.ne("")
+        & observed_text.ge(birth_text)
     ]
 
     qualifying = set()
