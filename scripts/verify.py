@@ -31,14 +31,11 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     )
     patients = patients.drop_duplicates()
     patient_id = "Id" if "Id" in patients.columns else "ID"
-    patient_counts = patients.groupby(patient_id, dropna=False).size()
-    conflicting_ids = set(
-        patients.loc[
-            patients.duplicated(patient_id, keep=False)
-        ].groupby(patient_id).filter(
-            lambda group: group.drop(columns=[patient_id]).drop_duplicates().shape[0] > 1
-        )[patient_id]
-    )
+    duplicate_id_rows = patients.loc[patients.duplicated(patient_id, keep=False)]
+    conflicting_ids = set()
+    for pid, group in duplicate_id_rows.groupby(patient_id, dropna=False):
+        if group.drop(columns=[patient_id]).drop_duplicates().shape[0] > 1:
+            conflicting_ids.add(str(pid))
 
     patient_info = {}
     births = strict_dates(patients["BIRTHDATE"])
@@ -52,7 +49,12 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
         patient_info[pid] = {
             "birth": birth.date(),
             "adult": adult_date(birth),
-            "death": strict_dates(pd.Series([row.get("DEATHDATE", "")])).iloc[0],
+            "death": (
+                strict_dates(pd.Series([row.get("DEATHDATE", "")])).iloc[0].date()
+                if row.get("DEATHDATE", "")
+                and pd.notna(strict_dates(pd.Series([row.get("DEATHDATE", "")])).iloc[0])
+                else None
+            ),
         }
 
     conditions = pd.read_csv(
@@ -61,13 +63,32 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
         keep_default_na=False,
     ).drop_duplicates()
     condition_dates = strict_dates(conditions["START"])
-    conditions = conditions.assign(
-        _start=condition_dates.dt.date,
+    conditions = conditions.assign(_start=condition_dates.dt.date)
+    condition_pid = conditions["PATIENT"].astype("string").str.strip()
+    condition_code = conditions["CODE"].astype("string").str.strip()
+    condition_valid = (
+        condition_pid.isin(patient_info)
+        & condition_code.ne("")
+        & condition_dates.notna()
     )
+    condition_valid &= pd.Series(
+        [
+            start is not None
+            and start >= patient_info[pid]["birth"]
+            and start <= today
+            for pid, start in zip(condition_pid, conditions["_start"])
+        ],
+        index=conditions.index,
+    )
+    if "STOP" in conditions.columns:
+        condition_stop = strict_dates(conditions["STOP"])
+        condition_stop_valid = conditions["STOP"].astype("string").str.strip().eq("") | condition_stop.notna()
+        condition_valid &= condition_stop_valid
+    conditions = conditions.loc[condition_valid].copy()
+    conditions["PATIENT"] = condition_pid.loc[condition_valid]
     diabetic = set(
         conditions.loc[
             conditions["CODE"].astype("string").str.strip().eq("44054006")
-            & conditions["PATIENT"].astype("string").str.strip().isin(patient_info)
         ]["PATIENT"].astype("string").str.strip()
     )
 
@@ -78,9 +99,30 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     ).drop_duplicates()
     medication_dates = strict_dates(medications["START"])
     medications = medications.assign(_start=medication_dates.dt.date)
+    medication_pid = medications["PATIENT"].astype("string").str.strip()
+    medication_code = medications["CODE"].astype("string").str.strip()
+    medication_valid = (
+        medication_pid.isin(patient_info)
+        & medication_code.ne("")
+        & medication_dates.notna()
+    )
+    medication_valid &= pd.Series(
+        [
+            start is not None
+            and start >= patient_info[pid]["birth"]
+            and start <= today
+            for pid, start in zip(medication_pid, medications["_start"])
+        ],
+        index=medications.index,
+    )
+    if "STOP" in medications.columns:
+        medication_stop = strict_dates(medications["STOP"])
+        medication_stop_valid = medications["STOP"].astype("string").str.strip().eq("") | medication_stop.notna()
+        medication_valid &= medication_stop_valid
+    medications = medications.loc[medication_valid].copy()
+    medications["PATIENT"] = medication_pid.loc[medication_valid]
     metformin = medications[
         medications["DESCRIPTION"].astype("string").str.lower().str.contains("metformin", regex=False)
-        & medications["PATIENT"].astype("string").str.strip().isin(patient_info)
     ].copy()
     metformin["PATIENT"] = metformin["PATIENT"].astype("string").str.strip()
     first_metformin = metformin.groupby("PATIENT")["_start"].min()
@@ -106,12 +148,21 @@ def verify(data_folder: str | Path, reference_date: date | None = None) -> int:
     converted.loc[percent] = hba1c.loc[percent, "numeric"]
     converted.loc[mmol] = hba1c.loc[mmol, "numeric"] * 0.09148 + 2.152
     hba1c["converted"] = converted
+    hba1c["birth"] = hba1c["PATIENT"].map(
+        {pid: info["birth"] for pid, info in patient_info.items()}
+    )
+    hba1c["death"] = hba1c["PATIENT"].map(
+        {pid: info["death"] for pid, info in patient_info.items()}
+    )
     hba1c = hba1c[
         hba1c["converted"].notna()
         & hba1c["converted"].ge(2)
         & hba1c["converted"].le(20)
         & hba1c["PATIENT"].isin(patient_info)
         & hba1c["converted"].gt(5.7)
+        & hba1c["_date"].notna()
+        & hba1c["_date"].le(today)
+        & hba1c["_date"].ge(hba1c["birth"])
     ]
 
     qualifying = set()
