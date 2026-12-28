@@ -30,15 +30,26 @@ python run.py --data path\to\csv-folder --out path\to\output
 
 The pipeline prints stage timings and the research answer. It writes `safe.duckdb`, `rejections.csv`, and `rule_counts.csv` under the output directory. Reports contain rule names and counts, not rejected values or patient identifiers. `.secret_key` is generated locally when `PSEUDONYM_KEY` is not set; never share or commit it. The optional `--no-shift` flag is for testing only.
 
-## API example
+## Start the API
 
-`clinical.api.create_app()` exposes `GET /count`. A valid query that matches no records is refused with the same response used for other suppressed counts:
+After running the pipeline, start the local API:
 
-```http
-GET /count?lab=4548-4&op=gt&value=99.9
+```powershell
+python scripts/serve.py --out out
+```
 
-HTTP/1.1 400 Bad Request
-{"detail":"The requested count cannot be provided."}
+The server listens only on `127.0.0.1:8000`. `--out` defaults to `out`.
+
+A working research query returns the same count as the command line:
+
+```text
+http://127.0.0.1:8000/count?diagnosis=44054006&drug=metformin&lab=4548-4&op=gt&value=5.7&adult_at_drug_start=true&lab_after_drug_start=true
+```
+
+This query is refused because it matches fewer than 10 patients:
+
+```text
+http://127.0.0.1:8000/count?lab=4548-4&op=gt&value=99.9
 ```
 
 ## Tests and bad-input demo

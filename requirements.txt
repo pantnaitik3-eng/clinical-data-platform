@@ -2,3 +2,5 @@ duckdb==2.0.1
 fastapi==0.141.1
 pytest==9.2.0
 pandas==2.3.3
+httpx2==2.18.2
+uvicorn==0.58.0
